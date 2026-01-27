@@ -2,7 +2,7 @@
   "name": "nexula-ai",
   "displayName": "Nexula AI Security",
   "description": "AI/ML Supply Chain Security - Real-time SAST, dependency scanning, and AI-powered remediation",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "publisher": "nexula",
   "icon": "icon.png",
   "repository": {
@@ -34,6 +34,45 @@
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "nexula.viewHistory",
+        "title": "Nexula: View Remediation History",
+        "icon": "$(history)"
+      },
+      {
+        "command": "nexula.undoFix",
+        "title": "Nexula: Undo Fix",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "nexula.clearHistory",
+        "title": "Nexula: Clear History"
+      },
+      {
+        "command": "nexula.editCustomRules",
+        "title": "Nexula: Edit Custom Rules",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "nexula.startWizard",
+        "title": "Nexula: Start Interactive Remediation Wizard",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "nexula.viewSuggestions",
+        "title": "Nexula: View AI Fix Suggestions",
+        "icon": "$(lightbulb)"
+      },
+      {
+        "command": "nexula.viewDetails",
+        "title": "Nexula: View Finding Details",
+        "icon": "$(info)"
+      },
+      {
+        "command": "nexula.batchFixAll",
+        "title": "Nexula: Fix All Auto-Fixable Issues",
+        "icon": "$(tools)"
+      },
       {
         "command": "nexula.scanFile",
         "title": "Nexula: Scan Current File",
@@ -135,6 +174,10 @@
         {
           "id": "nexula-stats",
           "name": "Statistics"
+        },
+        {
+          "id": "nexula-history",
+          "name": "Remediation History"
         }
       ]
     },
@@ -143,6 +186,11 @@
         {
           "command": "nexula.refreshIssues",
           "when": "view == nexula-issues",
+          "group": "navigation"
+        },
+        {
+          "command": "nexula.clearHistory",
+          "when": "view == nexula-history",
           "group": "navigation"
         }
       ],
@@ -155,6 +203,11 @@
         {
           "command": "nexula.ignoreIssue",
           "when": "view == nexula-issues",
+          "group": "inline"
+        },
+        {
+          "command": "nexula.undoFix",
+          "when": "view == nexula-history && viewItem == historyItem",
           "group": "inline"
         }
       ]

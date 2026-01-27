@@ -34,6 +34,27 @@ export interface Stats {
     low: number;
 }
 
+export interface FixSuggestion {
+    approach: string;
+    code: string;
+    confidence: number;
+    effort: string;
+    pros: string[];
+    cons: string[];
+}
+
+export interface ApplyFixRequest {
+    code: string;
+    finding: Finding;
+}
+
+export interface ApplyFixResponse {
+    success: boolean;
+    fixed_code: string;
+    line_start: number;
+    line_end: number;
+}
+
 export class NexulaAPI {
     private baseUrl: string;
     private token: string | null = null;
@@ -126,5 +147,41 @@ export class NexulaAPI {
         });
         const data: any = await response.json();
         return data.fix || '';
+    }
+
+    async applyFix(code: string, finding: Finding): Promise<{ success: boolean; fixed_code: string; line_start: number; line_end: number }> {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/v1/ide-scanner/apply-fix`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${this.token}`
+                },
+                body: JSON.stringify({ code, finding })
+            });
+            const result = await response.json() as { success: boolean; fixed_code: string; line_start: number; line_end: number };
+            return result;
+        } catch (error) {
+            console.error('Apply fix failed:', error);
+            return { success: false, fixed_code: code, line_start: 0, line_end: 0 };
+        }
+    }
+
+    async getSuggestions(finding: Finding): Promise<FixSuggestion[]> {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/v1/ide-scanner/get-suggestions`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${this.token}`
+                },
+                body: JSON.stringify({ finding })
+            });
+            const data = await response.json() as { suggestions: FixSuggestion[] };
+            return data.suggestions || [];
+        } catch (error) {
+            console.error('Get suggestions failed:', error);
+            return [];
+        }
     }
 }

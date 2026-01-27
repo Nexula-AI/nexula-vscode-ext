@@ -33,6 +33,11 @@ export class SecurityScanner {
             if (this.hoverProvider) {
                 this.hoverProvider.updateFindings(document.uri, result.findings);
             }
+            
+            // Update CodeLens provider with findings
+            if ((this as any).codeLensProvider) {
+                (this as any).codeLensProvider.updateFindings(document.uri, result.findings);
+            }
         } else {
             // Clear diagnostics if no findings
             this.issuesCache.delete(filePath);
@@ -40,6 +45,10 @@ export class SecurityScanner {
             
             if (this.hoverProvider) {
                 this.hoverProvider.updateFindings(document.uri, []);
+            }
+            
+            if ((this as any).codeLensProvider) {
+                (this as any).codeLensProvider.updateFindings(document.uri, []);
             }
         }
         

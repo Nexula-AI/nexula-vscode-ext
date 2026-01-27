@@ -5,10 +5,15 @@ import { DiagnosticsManager } from './diagnostics';
 import { IssuesTreeProvider } from './views/issuesTree';
 import { DependenciesTreeProvider } from './views/dependenciesTree';
 import { StatsTreeProvider } from './views/statsTree';
+import { RemediationHistoryTreeProvider } from './views/remediationHistoryTree';
+import { FindingDetailsPanel } from './views/findingDetailsPanel';
+import { CustomRulesPanel } from './views/customRulesPanel';
 import { CodeActionProvider } from './providers/codeActionProvider';
 import { HoverProvider } from './providers/hoverProvider';
+import { NexulaCodeLensProvider } from './providers/codeLensProvider';
 import { StatusBarManager } from './utils/statusBar';
 import { CacheManager } from './utils/cache';
+import { RemediationHistoryManager } from './utils/remediationHistory';
 
 let diagnosticsManager: DiagnosticsManager;
 let scanner: SecurityScanner;
@@ -17,7 +22,10 @@ let statusBar: StatusBarManager;
 let issuesProvider: IssuesTreeProvider;
 let dependenciesProvider: DependenciesTreeProvider;
 let statsProvider: StatsTreeProvider;
+let historyProvider: RemediationHistoryTreeProvider;
 let cacheManager: CacheManager;
+let codeLensProvider: NexulaCodeLensProvider;
+let historyManager: RemediationHistoryManager;
 
 export function activate(context: vscode.ExtensionContext) {
     console.log('🛡️ Nexula AI Security Extension Activated');
@@ -25,6 +33,7 @@ export function activate(context: vscode.ExtensionContext) {
     // Initialize core components
     api = new NexulaAPI(context);
     cacheManager = new CacheManager();
+    historyManager = new RemediationHistoryManager(context);
     diagnosticsManager = new DiagnosticsManager();
     scanner = new SecurityScanner(api, diagnosticsManager);
     statusBar = new StatusBarManager();
@@ -33,11 +42,13 @@ export function activate(context: vscode.ExtensionContext) {
     issuesProvider = new IssuesTreeProvider();
     dependenciesProvider = new DependenciesTreeProvider();
     statsProvider = new StatsTreeProvider();
+    historyProvider = new RemediationHistoryTreeProvider();
     
     context.subscriptions.push(
         vscode.window.registerTreeDataProvider('nexula-issues', issuesProvider),
         vscode.window.registerTreeDataProvider('nexula-dependencies', dependenciesProvider),
-        vscode.window.registerTreeDataProvider('nexula-stats', statsProvider)
+        vscode.window.registerTreeDataProvider('nexula-stats', statsProvider),
+        vscode.window.registerTreeDataProvider('nexula-history', historyProvider)
     );
 
     // Register code action provider (Quick Fixes)
@@ -58,8 +69,18 @@ export function activate(context: vscode.ExtensionContext) {
         )
     );
 
-    // Store hover provider reference for updates
+    // Register CodeLens provider (Inline action buttons)
+    codeLensProvider = new NexulaCodeLensProvider();
+    context.subscriptions.push(
+        vscode.languages.registerCodeLensProvider(
+            ['python', 'javascript', 'typescript', 'java', 'go', 'cpp', 'rust', 'php', 'ruby'],
+            codeLensProvider
+        )
+    );
+
+    // Store providers reference for updates
     (scanner as any).hoverProvider = hoverProvider;
+    (scanner as any).codeLensProvider = codeLensProvider;
 
     // Register commands
     registerCommands(context);
@@ -180,6 +201,110 @@ function registerCommands(context: vscode.ExtensionContext) {
         })
     );
 
+    // Apply fix inline (one-click auto-fix)
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.applyFixInline', async (finding: any, document: vscode.TextDocument) => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor || editor.document !== document) {
+                vscode.window.showErrorMessage('Document not active');
+                return;
+            }
+
+            const originalCode = document.getText();
+            const result = await api.applyFix(originalCode, finding);
+            
+            if (result.success) {
+                const edit = new vscode.WorkspaceEdit();
+                const fullRange = new vscode.Range(
+                    document.positionAt(0),
+                    document.positionAt(originalCode.length)
+                );
+                edit.replace(document.uri, fullRange, result.fixed_code);
+                
+                const applied = await vscode.workspace.applyEdit(edit);
+                if (applied) {
+                    // Add to history
+                    historyManager.addToHistory({
+                        timestamp: Date.now(),
+                        finding,
+                        originalCode,
+                        fixedCode: result.fixed_code,
+                        filePath: document.uri.fsPath,
+                        lineStart: finding.line_start,
+                        lineEnd: finding.line_end
+                    });
+                    historyProvider.refresh(historyManager.getHistory());
+                    
+                    vscode.window.showInformationMessage(`✅ Fixed: ${finding.title}`);
+                    // Re-scan to update diagnostics
+                    setTimeout(() => {
+                        vscode.commands.executeCommand('nexula.scanFile');
+                    }, 500);
+                }
+            } else {
+                vscode.window.showErrorMessage('Failed to apply fix');
+            }
+        })
+    );
+
+    // Batch fix all issues
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.batchFixAll', async () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) {
+                vscode.window.showWarningMessage('No active file');
+                return;
+            }
+
+            const issues = scanner.getIssuesForFile(editor.document.uri);
+            const fixableIssues = issues.filter(i => i.fix_suggestion);
+            
+            if (fixableIssues.length === 0) {
+                vscode.window.showInformationMessage('No auto-fixable issues found');
+                return;
+            }
+
+            const choice = await vscode.window.showInformationMessage(
+                `Fix all ${fixableIssues.length} auto-fixable issues?`,
+                'Yes', 'No'
+            );
+
+            if (choice !== 'Yes') return;
+
+            await vscode.window.withProgress({
+                location: vscode.ProgressLocation.Notification,
+                title: `Fixing ${fixableIssues.length} issues...`,
+                cancellable: false
+            }, async (progress) => {
+                let code = editor.document.getText();
+                let fixedCount = 0;
+
+                for (const issue of fixableIssues) {
+                    const result = await api.applyFix(code, issue);
+                    if (result.success) {
+                        code = result.fixed_code;
+                        fixedCount++;
+                    }
+                }
+
+                if (fixedCount > 0) {
+                    const edit = new vscode.WorkspaceEdit();
+                    const fullRange = new vscode.Range(
+                        editor.document.positionAt(0),
+                        editor.document.positionAt(editor.document.getText().length)
+                    );
+                    edit.replace(editor.document.uri, fullRange, code);
+                    await vscode.workspace.applyEdit(edit);
+                    
+                    vscode.window.showInformationMessage(`✅ Fixed ${fixedCount} issues`);
+                    setTimeout(() => {
+                        vscode.commands.executeCommand('nexula.scanFile');
+                    }, 500);
+                }
+            });
+        })
+    );
+
     // View fix suggestion
     context.subscriptions.push(
         vscode.commands.registerCommand('nexula.fixIssue', async (args: any) => {
@@ -230,6 +355,153 @@ function registerCommands(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand('nexula.clearCache', async () => {
             cacheManager.clear();
             vscode.window.showInformationMessage('Cache cleared');
+        })
+    );
+
+    // Interactive remediation wizard
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.startWizard', async () => {
+            const editor = vscode.window.activeTextEditor;
+            if (!editor) {
+                vscode.window.showWarningMessage('No active file');
+                return;
+            }
+
+            const issues = scanner.getIssuesForFile(editor.document.uri);
+            if (issues.length === 0) {
+                vscode.window.showInformationMessage('No issues found');
+                return;
+            }
+
+            let currentIndex = 0;
+            const processNextIssue = async () => {
+                if (currentIndex >= issues.length) {
+                    vscode.window.showInformationMessage('✅ Wizard complete!');
+                    return;
+                }
+
+                const issue = issues[currentIndex];
+                const choice = await vscode.window.showInformationMessage(
+                    `[${currentIndex + 1}/${issues.length}] ${issue.severity}: ${issue.title}`,
+                    { modal: true, detail: issue.description },
+                    '🔧 Fix', '💡 Suggestions', '👁️ Details', '⏭️ Skip', '❌ Cancel'
+                );
+
+                if (choice === '🔧 Fix' && issue.fix_suggestion) {
+                    const code = editor.document.getText();
+                    const result = await api.applyFix(code, issue);
+                    if (result.success) {
+                        const edit = new vscode.WorkspaceEdit();
+                        const fullRange = new vscode.Range(
+                            editor.document.positionAt(0),
+                            editor.document.positionAt(code.length)
+                        );
+                        edit.replace(editor.document.uri, fullRange, result.fixed_code);
+                        await vscode.workspace.applyEdit(edit);
+                        vscode.window.showInformationMessage('✅ Fixed!');
+                    }
+                    currentIndex++;
+                    setTimeout(processNextIssue, 500);
+                } else if (choice === '💡 Suggestions') {
+                    await vscode.commands.executeCommand('nexula.viewSuggestions', issue);
+                    setTimeout(processNextIssue, 100);
+                } else if (choice === '👁️ Details') {
+                    FindingDetailsPanel.show(issue);
+                    setTimeout(processNextIssue, 100);
+                } else if (choice === '⏭️ Skip') {
+                    currentIndex++;
+                    setTimeout(processNextIssue, 100);
+                } else {
+                    vscode.window.showInformationMessage('Wizard cancelled');
+                }
+            };
+
+            processNextIssue();
+        })
+    );
+
+    // View AI suggestions
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.viewSuggestions', async (finding: any) => {
+            const suggestions = await api.getSuggestions(finding);
+            
+            if (suggestions.length === 0) {
+                vscode.window.showInformationMessage('No suggestions available');
+                return;
+            }
+
+            const items = suggestions.map((s, i) => ({
+                label: `$(lightbulb) ${s.approach}`,
+                description: `${s.confidence}% confidence | ${s.effort} effort`,
+                detail: `Pros: ${s.pros.join(', ')}\nCons: ${s.cons.join(', ')}`,
+                suggestion: s
+            }));
+
+            const selected = await vscode.window.showQuickPick(items, {
+                placeHolder: 'Choose a fix approach',
+                matchOnDescription: true,
+                matchOnDetail: true
+            });
+
+            if (selected) {
+                const doc = await vscode.workspace.openTextDocument({
+                    content: `# ${selected.suggestion.approach}\n\n${selected.suggestion.code}\n\n## Pros\n${selected.suggestion.pros.map(p => `- ${p}`).join('\n')}\n\n## Cons\n${selected.suggestion.cons.map(c => `- ${c}`).join('\n')}`,
+                    language: 'markdown'
+                });
+                await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+            }
+        })
+    );
+
+    // View finding details in webview
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.viewDetails', async (finding: any) => {
+            FindingDetailsPanel.show(finding);
+        })
+    );
+
+    // View remediation history
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.viewHistory', async () => {
+            historyProvider.refresh(historyManager.getHistory());
+        })
+    );
+
+    // Undo last fix
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.undoFix', async (historyItem: any) => {
+            const success = await historyManager.undo(historyItem.historyItem);
+            if (success) {
+                vscode.window.showInformationMessage('↩️ Undo successful');
+                historyProvider.refresh(historyManager.getHistory());
+                setTimeout(() => {
+                    vscode.commands.executeCommand('nexula.scanFile');
+                }, 500);
+            } else {
+                vscode.window.showErrorMessage('Undo failed');
+            }
+        })
+    );
+
+    // Clear history
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.clearHistory', async () => {
+            const choice = await vscode.window.showWarningMessage(
+                'Clear all remediation history?',
+                'Yes', 'No'
+            );
+            if (choice === 'Yes') {
+                historyManager.clearHistory();
+                historyProvider.refresh([]);
+                vscode.window.showInformationMessage('History cleared');
+            }
+        })
+    );
+
+    // Open custom rules editor
+    context.subscriptions.push(
+        vscode.commands.registerCommand('nexula.editCustomRules', async () => {
+            CustomRulesPanel.show(context);
         })
     );
 }
